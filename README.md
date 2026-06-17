@@ -35,5 +35,5 @@ python demo.py
 ### LoCoMo
 
 ```bash
-bash scripts/evaluate_deepseek.sh # DeepSeek evaluation script
+bash ./evaluation/locomo/scripts/evaluate_deepseek.sh # DeepSeek evaluation script
 ```
