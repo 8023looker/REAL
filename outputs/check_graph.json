@@ -1,0 +1,212 @@
+{
+  "entities": [
+    "beijing",
+    "blue_shoes",
+    "i_switched_from_red_shoes_to_blue_shoes",
+    "red_shoes",
+    "red_shoes_hurt_feet",
+    "shanghai",
+    "trail_running",
+    "user"
+  ],
+  "relation_cardinality": {
+    "purchased_item": "multi_valued",
+    "current_living_city": "single_valued",
+    "changed_from": "multi_valued",
+    "changed_to": "multi_valued",
+    "experienced_event": "multi_valued",
+    "caused_by": "multi_valued",
+    "likes_topic": "multi_valued"
+  },
+  "edges": [
+    {
+      "source": "user",
+      "relation": "purchased_item",
+      "target": "red_shoes",
+      "temporal_intervals": [
+        {
+          "tau_s": 1651334400.0,
+          "tau_e": null
+        }
+      ],
+      "confidence_scores": [
+        0.9
+      ],
+      "intents": [
+        "FACT"
+      ],
+      "evidences": [
+        "I bought red shoes."
+      ],
+      "inferred": false
+    },
+    {
+      "source": "user",
+      "relation": "current_living_city",
+      "target": "shanghai",
+      "temporal_intervals": [
+        {
+          "tau_s": 1651334400.0,
+          "tau_e": 1675180800.0
+        }
+      ],
+      "confidence_scores": [
+        0.9
+      ],
+      "intents": [
+        "FACT"
+      ],
+      "evidences": [
+        "I live in Shanghai."
+      ],
+      "inferred": false
+    },
+    {
+      "source": "user",
+      "relation": "changed_from",
+      "target": "red_shoes",
+      "temporal_intervals": [
+        {
+          "tau_s": 1675180800.0,
+          "tau_e": 1675180800.0
+        }
+      ],
+      "confidence_scores": [
+        0.9
+      ],
+      "intents": [
+        "EVOLUTION"
+      ],
+      "evidences": [
+        "I switched from red shoes to blue shoes because the red shoes hurt my feet."
+      ],
+      "inferred": false
+    },
+    {
+      "source": "user",
+      "relation": "changed_to",
+      "target": "blue_shoes",
+      "temporal_intervals": [
+        {
+          "tau_s": 1675180800.0,
+          "tau_e": null
+        }
+      ],
+      "confidence_scores": [
+        0.9
+      ],
+      "intents": [
+        "EVOLUTION"
+      ],
+      "evidences": [
+        "I switched from red shoes to blue shoes because the red shoes hurt my feet."
+      ],
+      "inferred": false
+    },
+    {
+      "source": "user",
+      "relation": "experienced_event",
+      "target": "i_switched_from_red_shoes_to_blue_shoes",
+      "temporal_intervals": [
+        {
+          "tau_s": 1675180800.0,
+          "tau_e": null
+        }
+      ],
+      "confidence_scores": [
+        0.9
+      ],
+      "intents": [
+        "CAUSAL"
+      ],
+      "evidences": [
+        "I switched from red shoes to blue shoes because the red shoes hurt my feet."
+      ],
+      "inferred": false
+    },
+    {
+      "source": "i_switched_from_red_shoes_to_blue_shoes",
+      "relation": "caused_by",
+      "target": "red_shoes_hurt_feet",
+      "temporal_intervals": [
+        {
+          "tau_s": 1675180800.0,
+          "tau_e": null
+        }
+      ],
+      "confidence_scores": [
+        0.9
+      ],
+      "intents": [
+        "CAUSAL"
+      ],
+      "evidences": [
+        "I switched from red shoes to blue shoes because the red shoes hurt my feet."
+      ],
+      "inferred": false
+    },
+    {
+      "source": "user",
+      "relation": "purchased_item",
+      "target": "blue_shoes",
+      "temporal_intervals": [
+        {
+          "tau_s": 1675180800.0,
+          "tau_e": null
+        }
+      ],
+      "confidence_scores": [
+        0.9
+      ],
+      "intents": [
+        "FACT"
+      ],
+      "evidences": [
+        "I bought blue shoes."
+      ],
+      "inferred": false
+    },
+    {
+      "source": "user",
+      "relation": "current_living_city",
+      "target": "beijing",
+      "temporal_intervals": [
+        {
+          "tau_s": 1675180800.0,
+          "tau_e": null
+        }
+      ],
+      "confidence_scores": [
+        0.9
+      ],
+      "intents": [
+        "EVOLUTION"
+      ],
+      "evidences": [
+        "I moved to Beijing."
+      ],
+      "inferred": false
+    },
+    {
+      "source": "user",
+      "relation": "likes_topic",
+      "target": "trail_running",
+      "temporal_intervals": [
+        {
+          "tau_s": 1675180800.0,
+          "tau_e": null
+        }
+      ],
+      "confidence_scores": [
+        0.55
+      ],
+      "intents": [
+        "FACT"
+      ],
+      "evidences": [
+        "Maybe I like trail running."
+      ],
+      "inferred": false
+    }
+  ]
+}

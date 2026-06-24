@@ -1,0 +1,38 @@
+{
+  "sessions": [
+    {
+      "timestamp": "2022-05-01",
+      "turns": [
+        {
+          "speaker": "user",
+          "text": "I bought red shoes."
+        },
+        {
+          "speaker": "user",
+          "text": "I live in Shanghai."
+        }
+      ]
+    },
+    {
+      "timestamp": "2023-02-01",
+      "turns": [
+        {
+          "speaker": "user",
+          "text": "I switched from red shoes to blue shoes because the red shoes hurt my feet."
+        },
+        {
+          "speaker": "user",
+          "text": "I bought blue shoes."
+        },
+        {
+          "speaker": "user",
+          "text": "I moved to Beijing."
+        },
+        {
+          "speaker": "user",
+          "text": "Maybe I like trail running."
+        }
+      ]
+    }
+  ]
+}

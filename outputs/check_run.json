@@ -1,0 +1,73 @@
+{
+  "query": "Where does the user live now?",
+  "paths": [
+    {
+      "entities": [
+        "user",
+        "beijing"
+      ],
+      "intents": [
+        "EVOLUTION",
+        "EVOLUTION"
+      ],
+      "relations": [
+        "current_living_city"
+      ],
+      "scores": {
+        "S_QR": 0.3333333333333333,
+        "S_LC": 1.0,
+        "S_AS": 0.95,
+        "S": 0.6824999999999999
+      },
+      "text": "user | current_living_city -> beijing"
+    },
+    {
+      "entities": [
+        "user",
+        "blue_shoes"
+      ],
+      "intents": [
+        "EVOLUTION",
+        "EVOLUTION"
+      ],
+      "relations": [
+        "changed_to"
+      ],
+      "scores": {
+        "S_QR": 0.16666666666666666,
+        "S_LC": 1.0,
+        "S_AS": 0.55,
+        "S": 0.4675
+      },
+      "text": "user | changed_to -> blue_shoes"
+    }
+  ],
+  "edges": [
+    {
+      "source": "user",
+      "relation": "current_living_city",
+      "target": "beijing",
+      "confidence": 0.9,
+      "intent": "EVOLUTION",
+      "inferred": false,
+      "evidence": "I moved to Beijing."
+    },
+    {
+      "source": "user",
+      "relation": "changed_to",
+      "target": "blue_shoes",
+      "confidence": 0.9,
+      "intent": "EVOLUTION",
+      "inferred": false,
+      "evidence": "I switched from red shoes to blue shoes because the red shoes hurt my feet."
+    }
+  ],
+  "entities": [
+    "beijing",
+    "blue_shoes",
+    "user"
+  ],
+  "num_paths": 2,
+  "num_edges": 2,
+  "compact_subgraph": "user | current_living_city -> beijing\nuser | changed_to -> blue_shoes"
+}

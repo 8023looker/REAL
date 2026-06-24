@@ -1,327 +1,184 @@
-"""
-Memory Retrieval Module
-Implements semantic evaluator-guided hybrid beam search.
-"""
+from __future__ import annotations
 
-import json
-from typing import Dict, List, Tuple, Optional, Set
-from dataclasses import dataclass, field
-from enum import Enum
-import numpy as np
-from FlagEmbedding import BGEM3FlagModel
+import time
+from typing import Dict, List, Optional
 
-from memory_construction import (
-    MemoryGraph, ExplorationIntent, MemoryEdge, TemporalInterval
-)
-from api_tools import *
-from semantic_evaluator import *
-from root_entity_anchor import *
-from counterfactual_inference import *
-
-
-def compute_similarity_bge_m3(model: BGEM3FlagModel, sentences_1: List[str], sentences_2: List[str],
-                             batch_size: int = 12, max_length: int = 8192) -> np.ndarray:
-    """Compute similarity matrix using BGEM3FlagModel following example usage.
-
-    Returns a numpy array of shape (len(sentences_1), len(sentences_2)).
-    """
-    enc1 = model.encode(sentences_1, batch_size=batch_size, max_length=max_length)
-    enc2 = model.encode(sentences_2, batch_size=batch_size, max_length=max_length)
-
-    vecs1 = enc1.get('dense_vecs') if isinstance(enc1, dict) else enc1
-    vecs2 = enc2.get('dense_vecs') if isinstance(enc2, dict) else enc2
-
-    a1 = np.array(vecs1, dtype=np.float32)
-    a2 = np.array(vecs2, dtype=np.float32)
-
-    try:
-        sim = a1 @ a2.T
-    except Exception:
-        sim = np.zeros((a1.shape[0], a2.shape[0]), dtype=np.float32)
-        for i in range(a1.shape[0]):
-            for j in range(a2.shape[0]):
-                sim[i, j] = float(np.dot(a1[i], a2[j]))
-    return sim
+try:
+    from .counterfactual_inference import CounterfactualInference
+    from .memory_construction import ExplorationIntent, MemoryEdge, MemoryGraph
+    from .root_entity_anchor import RootEntityAnchorExtractor
+    from .semantic_evaluator import SemanticEvaluator, TraversalPath
+except ImportError:
+    from counterfactual_inference import CounterfactualInference
+    from memory_construction import ExplorationIntent, MemoryEdge, MemoryGraph
+    from root_entity_anchor import RootEntityAnchorExtractor
+    from semantic_evaluator import SemanticEvaluator, TraversalPath
 
 
 class IntentCompatibility:
-    """Helper class to determine intent compatibility"""
-    
-    COMPATIBLE_RELATIONS = {
-        ExplorationIntent.CAUSAL: ["causes", "leads_to", "because", "reason"],
-        ExplorationIntent.TEMPORAL: ["precedes", "follows", "before", "after"],
-        ExplorationIntent.CONTRAST: ["contrasts_with", "differs_from", "opposite_of"],
-        ExplorationIntent.EVOLUTION: ["evolved_to", "changed_to", "became", "transformed"],
-        ExplorationIntent.FACT: None,  # All relations compatible
+    COMPATIBLE = {
+        ExplorationIntent.FACT: (),
+        ExplorationIntent.CAUSAL: ("cause", "reason", "because", "lead", "consequence", "experienced_event"),
+        ExplorationIntent.TEMPORAL: ("before", "after", "when", "visited", "purchased", "changed"),
+        ExplorationIntent.CONTRAST: ("contrast", "different", "changed", "from", "to"),
+        ExplorationIntent.EVOLUTION: ("changed", "current", "moved", "became", "from", "to"),
     }
-    
+
     @classmethod
-    def is_compatible(cls, relation: str, intent: ExplorationIntent) -> bool:
-        """Check if a relation is compatible with an intent"""
+    def is_compatible(cls, relation: str, intent: ExplorationIntent, edge: Optional[MemoryEdge] = None) -> bool:
         if intent == ExplorationIntent.FACT:
             return True
-        
-        compatible_rels = cls.COMPATIBLE_RELATIONS.get(intent, [])
-        if compatible_rels is None:
+        if edge and edge.current_intent() == intent:
             return True
-        
-        return any(rel.lower() in relation.lower() for rel in compatible_rels)
+        return any(marker in relation.lower() for marker in cls.COMPATIBLE[intent])
 
 
 class MemoryRetriever:
-    """
-    Main memory retrieval module using semantic evaluator-guided hybrid beam search.
-    """
-    
-    def __init__(self, memory_graph: MemoryGraph, embedding_model=None, llm_client='deepseek-v3'):
-        """
-        Initialize retriever
-        
-        Args:
-            memory_graph: The memory graph to search
-            embedding_model: Embedding function for semantic scoring
-            llm_client: LLM client for entity extraction
-        """
+    """Semantic evaluator-guided hybrid beam search"""
+
+    def __init__(
+        self,
+        memory_graph: MemoryGraph,
+        embedding_model=None,
+        llm_client: str = "deepseek-v3",
+        bge_model_path: str = "REAL/model/bge_m3",
+        strict_bge: bool = False,
+        strict_deepseek: bool = False,
+        use_llm_scoring: bool = True,
+        strict_llm_scoring: bool = False,
+    ) -> None:
         self.graph = memory_graph
-        self.semantic_evaluator = SemanticEvaluator(embedding_model)
-        self.anchor_extractor = RootEntityAnchorExtractor(llm_client)
+        self.semantic_evaluator = SemanticEvaluator(
+            memory_graph,
+            embedding_model,
+            bge_model_path=bge_model_path,
+            strict_bge=strict_bge,
+            use_llm_scoring=use_llm_scoring,
+            strict_llm_scoring=strict_llm_scoring,
+        )
+        self.anchor_extractor = RootEntityAnchorExtractor(llm_client, graph=memory_graph, strict=strict_deepseek)
         self.counterfactual = CounterfactualInference(memory_graph)
-    
-    def retrieve(self, query: str, beam_width: int = 3, max_depth: int = 5,
-                stable_threshold: float = 0.8,
-                relevance_threshold: float = 0.3,
-                coherence_threshold: float = 0.5,
-                query_time: Optional[float] = None) -> Dict:
-        """
-        Retrieve memory subset relevant to query using beam search.
-        
-        Args:
-            query: User query
-            beam_width: Beam width for search
-            max_depth: Maximum search depth
-            stable_threshold: Confidence threshold for stable facts
-            relevance_threshold: Minimum query relevance score
-            coherence_threshold: Minimum logical coherence score
-            query_time: Reference time for temporal filtering
-            
-        Returns:
-            Retrieved memory subset and paths
-        """
-        # Extract root entity anchors
-        anchors = self.anchor_extractor.extract_anchors(query)
-        
-        if not anchors:
-            # Fallback: return empty result
-            return {
-                "paths": [],
-                "edges": [],
-                "query": query,
-                "entities": []
-            }
-        
-        all_final_paths = []
-        
-        # Beam search from each root entity
+
+    def retrieve(
+        self,
+        query: str,
+        beam_width: int = 3,
+        max_depth: int = 3,
+        top_m: int = 5,
+        stable_threshold: float = 0.8,
+        relevance_threshold: float = 0.08,
+        coherence_threshold: float = 0.5,
+        query_time: Optional[float] = None,
+    ) -> Dict:
+        query_time = time.time() if query_time is None else query_time
+        include_uncertain = contains_uncertainty_request(query)
+        anchors = self.anchor_extractor.extract_anchors(query, self.graph)
+        final_paths: List[TraversalPath] = []
+
         for anchor in anchors:
-            final_paths = self._beam_search_from_root(
-                anchor.entity, anchor.intent, query,
-                beam_width, max_depth, stable_threshold,
-                relevance_threshold, coherence_threshold,
-                query_time
-            )
-            all_final_paths.extend(final_paths)
-        
-        # Aggregate evidence
-        result = self._aggregate_evidence(all_final_paths, query)
-        result_str = self._aggregate_subgraph(all_final_paths, query)
-        
-        return result_str
-    
-    def _beam_search_from_root(self, root_entity: str, intent: ExplorationIntent,
-                            query: str, beam_width: int, max_depth: int,
-                            stable_threshold: float,
-                            relevance_threshold: float,
-                            coherence_threshold: float,
-                            query_time: Optional[float]) -> List[TraversalPath]:
-        """
-        Perform beam search from a single root entity.
-        Implements Algorithm 1 from method.tex
-        """
-        final_paths = []
-        
-        # Initialize beam
-        initial_path = TraversalPath()
-        initial_path.append(root_entity, intent)
-        current_beam = [initial_path]
-        
-        for depth in range(max_depth):
-            if not current_beam:
-                break
-            
-            candidate_paths = []
-            
-            for path in current_beam:
-                current_entity = path.entities[-1]
-                current_intent = path.intents[-1]
-                
-                # Get candidate neighbors
-                neighbors = self.graph.get_neighbors(
-                    current_entity, query_time, stable_threshold
-                )
-                
-                # Filter by intent compatibility
-                valid_neighbors = [
-                    (rel, target, conf, edge) for rel, target, conf, edge in neighbors
-                    if IntentCompatibility.is_compatible(rel, current_intent)
-                ]
-                
-                if not valid_neighbors:
-                    # Try counterfactual inference
-                    if relevance_threshold == 0 and coherence_threshold == 0:
-                        inferred_paths = self.counterfactual.infer_alternative_paths(
-                            path, query, current_intent
-                        )
-                        candidate_paths.extend(inferred_paths)
+            initial = TraversalPath()
+            initial.append(anchor.entity, anchor.intent)
+            beam = [initial]
+            for _depth in range(max_depth):
+                candidate_pool: List[TraversalPath] = []
+                stopped_count = 0
+                for path in beam:
+                    current_scores = self.semantic_evaluator.score_path(path, query, anchor.entity)
+                    neighbors = self._candidate_neighbors(path, query, query_time, stable_threshold, include_uncertain, top_m)
+                    expanded = [path.extend(edge, path.intents[-1]) for edge in neighbors]
+                    for candidate in expanded:
+                        self.semantic_evaluator.score_path(candidate, query, anchor.entity)
+
+                    if self._needs_counterfactual(expanded, relevance_threshold, coherence_threshold):
+                        for edge in self.counterfactual.infer_alternative_edges(path, query, path.intents[-1], query_time=query_time, max_inferences=top_m):
+                            candidate = path.extend(edge, path.intents[-1])
+                            self.semantic_evaluator.score_path(candidate, query, anchor.entity)
+                            expanded.append(candidate)
+
+                    best_expanded_as = max((item.scores.get("S_AS", 0.0) for item in expanded), default=-1.0)
+                    if current_scores["S_AS"] >= best_expanded_as:
+                        final_paths.append(path)
+                        stopped_count += 1
                     else:
-                        final_paths.append(path)
-                    continue
-                
-                # Score candidates
-                for rel, target, conf, edge in valid_neighbors[:5]:  # Top-5 candidates
-                    new_path = path.copy()
-                    new_path.append(target, current_intent, rel)
-                    
-                    # Score path
-                    self.semantic_evaluator.score_path(new_path, query, root_entity)
-                    
-                    candidate_paths.append(new_path)
+                        candidate_pool.extend(item for item in expanded if item.scores.get("S_AS", 0.0) > current_scores["S_AS"])
 
-                # Decision: stop or expand
-                if valid_neighbors:
-                    best_expanded = max(
-                        [p for p in candidate_paths if p.entities[-1] != current_entity],
-                        key=lambda p: p.scores.get("S_AS", 0),
-                        default=None
-                    )
-                    
-                    path_score = path.scores.get("S_AS", 0)
-                    if not best_expanded or best_expanded.scores.get("S_AS", 0) <= path_score:
-                        final_paths.append(path)
-                    elif best_expanded.scores.get("S_QR", 0) >= relevance_threshold:
-                        candidate_paths.append(best_expanded)
-            
-            # Global beam pruning
-            candidate_paths.sort(
-                key=lambda p: p.scores.get("S_AS", 0),
-                reverse=True
-            )
-            current_beam = candidate_paths[:beam_width]
-        
-        # Add remaining beams to final
-        final_paths.extend(current_beam)
-        
-        return final_paths
-    
-    def _aggregate_evidence(self, paths: List[TraversalPath], query: str) -> Dict:
-        """
-        Aggregate evidence from all final paths.
-        Constructs the retrieved memory subset.
-        """
-        edges = []
-        entities = set()
-        
-        for path in paths:
-            # Add entities
-            for entity in path.entities:
-                entities.add(entity)
-            
-            # Add edges along path
-            for i in range(len(path.entities) - 1):
-                source = path.entities[i]
-                target = path.entities[i + 1]
-                relation = path.relations[i] if i < len(path.relations) else "related"
-                
-                edge_key = (source, relation, target)
-                if edge_key in self.graph.edges:
-                    edge = self.graph.edges[edge_key]
-                    edges.append({
-                        "source": source,
-                        "relation": relation,
-                        "target": target,
-                        "confidence": edge.confidence_scores[-1] if edge.confidence_scores else 0.5,
-                        "intents": [i.value for i in edge.intents]
-                    })
-        
-        return {
-            "query": query,
-            "paths": [p.to_dict() for p in paths],
-            "edges": edges,
-            "entities": list(entities),
-            "num_paths": len(paths),
-            "num_edges": len(edges)
-        }
+                if stopped_count == len(beam) or not candidate_pool:
+                    break
+                candidate_pool.sort(key=lambda item: item.scores.get("S", 0.0), reverse=True)
+                beam = candidate_pool[:beam_width]
+            final_paths.extend(beam)
 
-    def _aggregate_subgraph(self, paths: List[TraversalPath], query: str) -> str:
-        global_subgraph_str = ''
-        for idx, path in enumerate(paths):
-            cur_subgraph_str = ''
+        return aggregate_evidence(query, final_paths)
 
-            # Add edges along path
-            for i in range(len(path.entities) - 1):
-                source = path.entities[i]
-                target = path.entities[i + 1]
-                relation = path.relations[i] if i < len(path.relations) else "related"
-                
-                triple = (source, relation, target)
-                triple_str = ' -> '.join(triple)
+    def _candidate_neighbors(
+        self,
+        path: TraversalPath,
+        query: str,
+        query_time: float,
+        stable_threshold: float,
+        include_uncertain: bool,
+        top_m: int,
+    ) -> List[MemoryEdge]:
+        neighbors = self.graph.get_neighbors(path.terminal, query_time, stable_threshold, include_uncertain=include_uncertain)
+        filtered = [
+            edge
+            for relation, _target, _conf, edge in neighbors
+            if edge.target not in path.entities and IntentCompatibility.is_compatible(relation, path.intents[-1], edge)
+        ]
+        texts = [edge_candidate_text(edge) for edge in filtered]
+        scores = self.semantic_evaluator.query_relevance_many(query, texts)
+        return [edge for _score, edge in sorted(zip(scores, filtered), key=lambda item: item[0], reverse=True)][:top_m]
 
-                cur_subgraph_str += triple_str + ", " if (i < len(path.entities) - 2) else triple_str
-
-            global_subgraph_str += cur_subgraph_str + "\n" if (idx < len(paths) -1) else cur_subgraph_str
-        
-        return global_subgraph_str
+    def _needs_counterfactual(self, expanded: List[TraversalPath], relevance_threshold: float, coherence_threshold: float) -> bool:
+        if not expanded:
+            return True
+        return (
+            max(path.scores.get("S_QR", 0.0) for path in expanded) < relevance_threshold
+            or max(path.scores.get("S_LC", 0.0) for path in expanded) < coherence_threshold
+        )
 
 
-def demo_memory_retrieval():
-    """Demonstration of memory retrieval"""
-    
-    from memory_construction import MemoryConstructor, MemoryGraph
-    
-    # Create sample graph
-    graph = MemoryGraph()
-    
-    # Create retriever
-    retriever = MemoryRetriever(graph)
-    
-    # Sample queries
-    queries = [
-        "What does Alice like?",
-        "Why did Bob change jobs?",
-        "When did Alice move?",
-    ]
-    
-    for query in queries:
-        print(f"\nQuery: {query}")
-        result_str = retriever.retrieve(query, beam_width=2, max_depth=3)
-        print(result_str)
-        # Example: compute embedding similarity between query and candidate path texts
-        try:
-            model = BGEM3FlagModel('BAAI/bge-m3', use_fp16=True)
-            sentences_1 = [query]
-            # build a few example path texts from retrieved result (simple join of entities)
-            path_texts = []
-            for p in result_str.split('\n')[:5]:
-                if p.strip():
-                    path_texts.append(p.strip())
-            if path_texts:
-                sim = compute_similarity_bge_m3(model, sentences_1, path_texts)
-                print('\nSimilarity between query and top path texts:')
-                print(sim)
-        except Exception as e:
-            # If FlagEmbedding not available or other error, skip example
-            print('BGEM3 similarity example skipped:', str(e))
-        # print(f"Retrieved {result['num_paths']} paths and {result['num_edges']} edges")
+def aggregate_evidence(query: str, paths: List[TraversalPath]) -> Dict:
+    unique_paths = []
+    seen_paths = set()
+    for path in paths:
+        signature = tuple((edge.source, edge.relation, edge.target, edge.inferred) for edge in path.edge_trace)
+        if signature and signature in seen_paths:
+            continue
+        seen_paths.add(signature)
+        unique_paths.append(path)
+
+    edges = {}
+    entities = set()
+    for path in unique_paths:
+        entities.update(path.entities)
+        for edge in path.edge_trace:
+            key = (edge.source, edge.relation, edge.target, edge.inferred)
+            edges[key] = {
+                "source": edge.source,
+                "relation": edge.relation,
+                "target": edge.target,
+                "confidence": edge.confidence_scores[-1] if edge.confidence_scores else 0.0,
+                "intent": edge.current_intent().value,
+                "inferred": edge.inferred,
+                "evidence": edge.evidences[-1] if edge.evidences else "",
+            }
+
+    sorted_paths = sorted(unique_paths, key=lambda path: path.scores.get("S", 0.0), reverse=True)
+    return {
+        "query": query,
+        "paths": [path.to_dict() for path in sorted_paths],
+        "edges": list(edges.values()),
+        "entities": sorted(entities),
+        "num_paths": len(sorted_paths),
+        "num_edges": len(edges),
+        "compact_subgraph": "\n".join(path.to_text() for path in sorted_paths if path.relations),
+    }
 
 
-if __name__ == "__main__":
-    demo_memory_retrieval()
+def contains_uncertainty_request(query: str) -> bool:
+    return any(marker in query.lower() for marker in ("maybe", "guess", "speculate", "uncertain", "might"))
+
+
+def edge_candidate_text(edge: MemoryEdge) -> str:
+    return f"{edge.relation} {edge.target} {edge.evidences[-1] if edge.evidences else ''}"

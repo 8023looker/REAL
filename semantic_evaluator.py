@@ -1,26 +1,26 @@
-"""
-Semantic Evaluator Module
-Provides scoring functions for evaluating traversal paths in memory retrieval.
-"""
+from __future__ import annotations
 
-from typing import Dict, Tuple, Optional, List
-from dataclasses import dataclass, field
-import os
+import math
 import re
-import importlib
-import numpy as np
-from memory_construction import MemoryGraph, ExplorationIntent
-from FlagEmbedding import BGEM3FlagModel
-from api_tools import *
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Set
+
+try:
+    from .memory_construction import ExplorationIntent, MemoryEdge, MemoryGraph
+except ImportError:
+    from memory_construction import ExplorationIntent, MemoryEdge, MemoryGraph
 
 
-_AS_SCORER="""
+AS_SCORER_PROMPT = """
 You are an entity-specific answer sufficiency evaluator for memory graph retrieval.
 
-Given a user query, a root entity, and a traversal path from the memory graph, evaluate whether the path contains enough information to answer the sub-question about the root entity.
+Given a user query, a root entity, and a traversal path from the memory graph,
+evaluate whether the path contains enough information to answer the sub-question
+about the root entity.
 
-Do not judge whether the path answers the entire query if the query involves multiple entities or multiple hops.
-Only judge whether the path sufficiently resolves the part of the query that directly concerns the given root entity.
+Do not judge whether the path answers the entire query if the query involves
+multiple entities or multiple hops. Only judge whether the path sufficiently
+resolves the part of the query that directly concerns the given root entity.
 
 Input:
 Query: {query}
@@ -43,14 +43,17 @@ Do not output JSON.
 Do not output text before or after the number.
 """
 
-_LC_SCORER="""
+
+LC_SCORER_PROMPT = """
 You are a logical coherence evaluator for memory graph traversal paths.
 
-Given a user query and a traversal path, evaluate only the logical coherence of the path as a reasoning chain for the query.
+Given a user query and a traversal path, evaluate only the logical coherence of
+the path as a reasoning chain for the query.
 
 Do not evaluate whether the path fully answers the query.
 Do not evaluate factual correctness unless it affects logical consistency.
-Only judge whether the entities and relations in the path are connected in a plausible and consistent reasoning order.
+Only judge whether the entities and relations in the path are connected in a
+plausible and consistent reasoning order.
 
 Input:
 Query: {query}
@@ -75,382 +78,257 @@ Do not output text before or after the number.
 
 @dataclass
 class TraversalPath:
-    """Represents a traversal path in the beam search"""
-    entities: List[str] = field(default_factory=list)  # Sequence of entities visited
-    intents: List[ExplorationIntent] = field(default_factory=list)  # Intent at each entity
-    relations: List[str] = field(default_factory=list)  # Relations traversed
-    scores: Dict[str, float] = field(default_factory=dict)  # S_QR, S_LC, S_AS scores
-    
-    def append(self, entity: str, intent: ExplorationIntent, relation: str = None):
-        """Append entity to path"""
+    entities: List[str] = field(default_factory=list)
+    intents: List[ExplorationIntent] = field(default_factory=list)
+    relations: List[str] = field(default_factory=list)
+    edge_trace: List[MemoryEdge] = field(default_factory=list)
+    scores: Dict[str, float] = field(default_factory=dict)
+
+    def append(self, entity: str, intent: ExplorationIntent, relation: Optional[str] = None, edge: Optional[MemoryEdge] = None) -> None:
         self.entities.append(entity)
-        self.intents.append(intent)
+        self.intents.append(intent if isinstance(intent, ExplorationIntent) else ExplorationIntent.FACT)
         if relation:
             self.relations.append(relation)
-    
-    def copy(self):
-        """Create a deep copy of the path"""
-        new_path = TraversalPath()
-        new_path.entities = self.entities.copy()
-        new_path.intents = self.intents.copy()
-        new_path.relations = self.relations.copy()
-        new_path.scores = self.scores.copy()
+        if edge:
+            self.edge_trace.append(edge)
+
+    def copy(self) -> "TraversalPath":
+        return TraversalPath(
+            entities=list(self.entities),
+            intents=list(self.intents),
+            relations=list(self.relations),
+            edge_trace=list(self.edge_trace),
+            scores=dict(self.scores),
+        )
+
+    @property
+    def terminal(self) -> str:
+        return self.entities[-1] if self.entities else ""
+
+    def extend(self, edge: MemoryEdge, intent: ExplorationIntent) -> "TraversalPath":
+        new_path = self.copy()
+        new_path.append(edge.target, intent, edge.relation, edge=edge)
         return new_path
-    
-    def to_dict(self):
+
+    def to_text(self) -> str:
+        if not self.entities:
+            return ""
+        parts = [self.entities[0]]
+        for idx, relation in enumerate(self.relations):
+            target = self.entities[idx + 1] if idx + 1 < len(self.entities) else ""
+            inferred = " inferred" if idx < len(self.edge_trace) and self.edge_trace[idx].inferred else ""
+            parts.append(f"{relation}{inferred} -> {target}")
+        return " | ".join(parts)
+
+    def to_dict(self) -> Dict:
         return {
             "entities": self.entities,
-            "intents": [i.value for i in self.intents],
+            "intents": [intent.value for intent in self.intents],
             "relations": self.relations,
-            "scores": self.scores
+            "scores": self.scores,
+            "text": self.to_text(),
         }
 
 
-class QueryRelevanceScorer:
-    """Scores semantic correlation between paths and queries using bge-m3."""
-    
-    def __init__(self, embedding_fn=None, embedding_model_path: str = "bge-m3"):
-        self.embedding_fn = embedding_fn
-        if self.embedding_fn is not None:
-            self.embedding_model = BGEM3FlagModel(embedding_model_path, use_fp16=True)
-        else:
-            self.embedding_model = None
-    
-    # def score(self, path_entities: List[str], path_relations: List[str], 
-    #         query: str) -> float:
-    def score(self, path: TraversalPath, query: str) -> float:
-        """
-        Compute query relevance score using cosine similarity in embedding space.
-        """
-        path_text = self._construct_path_text(path.entities, path.relations)
-        if self.embedding_fn is not None:
-            try:
-                score = self.embedding_fn(query, path_text)
-                return min(max(float(score), 0.0), 1.0)
-            except Exception:
-                pass
+class BgeM3Similarity:
+    """BGE-M3 dense similarity using local FlagEmbedding model files."""
 
-        try:
-            return self._score_with_bge_m3(query, path_text)
-        except Exception:
-            return self._score_with_keywords(path.entities, path.relations, query)
-    
-    def _construct_path_text(self, entities: List[str], relations: List[str]) -> str:
-        """Construct readable text from path"""
-        if not entities:
-            return ""
-        result = []
-        for i, entity in enumerate(entities):
-            result.append(entity)
-            if i < len(relations):
-                result.append(relations[i])
-        return " ".join(result)
-    
-    def _score_with_bge_m3(self, query: str, path_text: str) -> float:
-        """Compute cosine similarity using bge-m3 embeddings."""
-        if not self.embedding_fn:
-            raise RuntimeError("Embedding_fn is required for bge-m3 embeddings.")
+    def __init__(
+        self,
+        model_path: str = "REAL/model/bge_m3",
+        use_fp16: bool = True,
+        batch_size: int = 12,
+        max_length: int = 8192,
+    ) -> None:
+        self.model_path = model_path
+        self.batch_size = batch_size
+        self.max_length = max_length
+        from FlagEmbedding import BGEM3FlagModel
 
-        query_embedding = self._embed_text(query)
-        path_embedding = self._embed_text(path_text)
-        score = self._cosine_similarity(query_embedding, path_embedding)
-        return min(max(float(score), 0.0), 1.0)
-    
-    def _embed_text(self, text: str) -> List[float]:
-        response = self.embedding_model.encode([text], 
-                            batch_size=12, 
-                            max_length=8192,
-                            )['dense_vecs']
-        return response
-    
-    def _cosine_similarity(self, vec1: List[float], vec2: List[float]) -> float:
-        vec1 = np.array(vec1, dtype=np.float64)
-        vec2 = np.array(vec2, dtype=np.float64)
-        if np.linalg.norm(vec1) == 0 or np.linalg.norm(vec2) == 0:
+        self.model = BGEM3FlagModel(model_path, use_fp16=use_fp16)
+
+    def score(self, query: str, text: str) -> float:
+        if not text:
             return 0.0
-        return float(np.dot(vec1, vec2) / (np.linalg.norm(vec1) * np.linalg.norm(vec2)))
-    
-    def _score_with_keywords(self, path_entities: List[str], 
-                            path_relations: List[str], query: str) -> float:
-        """Simple keyword-based fallback scoring"""
-        query_words = set(query.lower().split())
-        path_words = set()
-        for entity in path_entities:
-            path_words.update(entity.lower().split())
-        for relation in path_relations:
-            path_words.update(relation.lower().split())
-        intersection = len(query_words & path_words)
-        union = len(query_words | path_words)
-        return intersection / union if union > 0 else 0.0
+        return self.score_many(query, [text])[0]
 
+    def score_many(self, query: str, texts: List[str]) -> List[float]:
+        if not texts:
+            return []
+        query_vec = self._encode([query])[0]
+        text_vecs = self._encode(texts)
+        return [normalize_similarity(dot(query_vec, text_vec)) for text_vec in text_vecs]
 
-class LogicalCoherenceScorer:
-    """Scores logical consistency of reasoning chains using prompt LLM scoring."""
-    
-    def __init__(self, memory_graph: MemoryGraph, llm_model: str = "deepseek-v3"):
-        self.graph = memory_graph
-        self.llm_model = llm_model
-    
-    # def score(self, path_entities: List[str], path_relations: List[str], query: str) -> float:
-    def score(self, path: TraversalPath, query: str) -> float:
-        """
-        Compute logical coherence score using a prompt-based LLM scorer.
-        """
-        if len(path.entities) <= 1:
-            return 1.0
-        prompt = self._build_prompt(path.entities, path.relations, query)
-        return self._score_with_llm(prompt)
-    
-    def _build_prompt(self, entities: List[str], relations: List[str], query: str) -> str:
-        path_text = self._construct_path_text(entities, relations)
-        prompt = _LC_SCORER.format(
-            query=query,
-            path_text=path_text
-        )
-        return prompt
-    
-    def _construct_path_text(self, entities: List[str], relations: List[str]) -> str:
-        result = []
-        for i, entity in enumerate(entities):
-            result.append(entity)
-            if i < len(relations):
-                result.append(relations[i])
-        return " -> ".join(result)
-    
-    def _score_with_llm(self, prompt: str) -> float:
-        try:
-            response = chat_completions_with_backoff(prompt)
-            text = response['resp_str']
-            # match = re.search(r"0(?:\.\d+)?|1(?:\.0+)?", text)
-            # if match:
-            #     return float(match.group(0))
-            score = float(text)
-            return score
-        except Exception:
-            pass
-        return 0.5
-    
-    def _score_edge_coherence(self, source: str, target: str, 
-                            relation: Optional[str]) -> float:
-        found_edges = [
-            e for key, e in self.graph.edges.items()
-            if key[0] == source and key[2] == target
-        ]
-        if found_edges:
-            edge = found_edges[0]
-            return edge.confidence_scores[-1] if edge.confidence_scores else 0.5
-        return 0.3
-    
-    def _is_semantically_related(self, source: str, target: str) -> bool:
-        source_words = set(source.lower().split())
-        target_words = set(target.lower().split())
-        return bool(source_words & target_words)
-
-
-class AnswerSufficiencyScorer:
-    """Scores whether path contains enough information to answer query using prompt LLM."""
-    
-    def __init__(self, embedding_fn=None, llm_model: str = "deepseek-v3"):
-        self.embedding_fn = embedding_fn
-        self.llm_model = llm_model
-    
-    # def score(self, path_entities: List[str], path_relations: List[str],
-    #         query: str, root_entity: str) -> float:
-    def score(self, path: TraversalPath,
-            query: str, root_entity: str) -> float:
-        prompt = self._build_prompt(path.entities, path.relations, query, root_entity)
-        return self._score_with_llm(prompt)
-    
-    def _build_prompt(self, entities: List[str], relations: List[str], query: str, root_entity: str) -> str:
-        path_text = self._construct_path_text(entities, relations)
-        prompt = _AS_SCORER.format(
-            root_entity=root_entity,
-            query=query,
-            path_text=path_text
-        )
-        return prompt
-    
-    def _construct_path_text(self, entities: List[str], relations: List[str]) -> str:
-        result = []
-        for i, entity in enumerate(entities):
-            result.append(entity)
-            if i < len(relations):
-                result.append(relations[i])
-        return " -> ".join(result)
-    
-    def _score_with_llm(self, prompt: str) -> float:
-        try:
-            response = chat_completions_with_backoff(prompt)
-            text = response['resp_str']
-            # match = re.search(r"0(?:\.\d+)?|1(?:\.0+)?", text)
-            # if match:
-            #     return float(match.group(0))
-            score = float(text)
-            return score
-        except Exception:
-            pass
-        return 0.5
-    
-    def _compute_query_match(self, entities: List[str], relations: List[str],
-                            query: str) -> float:
-        query_words = set(query.lower().split())
-        all_words = set()
-        for entity in entities:
-            all_words.update(entity.lower().split())
-        for relation in relations:
-            all_words.update(relation.lower().split())
-        intersection = len(query_words & all_words)
-        total_query_words = len(query_words)
-        return intersection / total_query_words if total_query_words > 0 else 0.0
+    def _encode(self, texts: List[str]) -> List[List[float]]:
+        output = self.model.encode(texts, batch_size=self.batch_size, max_length=self.max_length)
+        dense_vecs = output.get("dense_vecs") if isinstance(output, dict) else output
+        return dense_vecs.tolist() if hasattr(dense_vecs, "tolist") else dense_vecs
 
 
 class SemanticEvaluator:
-    """
-    Complete semantic evaluator combining all scoring metrics.
-    """
-    
-    def __init__(self, memory_graph: MemoryGraph, embedding_fn=None):
-        """
-        Initialize semantic evaluator
-        
-        Args:
-            memory_graph: The memory graph for coherence checking
-            embedding_fn: Optional embedding function for similarity
-        """
+    """Computes S_QR, S_LC, and S_AS for beam search."""
+
+    def __init__(
+        self,
+        memory_graph: MemoryGraph,
+        embedding_fn=None,
+        bge_model_path: str = "REAL/model/bge_m3",
+        strict_bge: bool = False,
+        use_llm_scoring: bool = True,
+        strict_llm_scoring: bool = False,
+    ) -> None:
         self.graph = memory_graph
-        self.relevance_scorer = QueryRelevanceScorer(embedding_fn)
-        self.coherence_scorer = LogicalCoherenceScorer(memory_graph)
-        self.sufficiency_scorer = AnswerSufficiencyScorer(embedding_fn)
-    
-    # def score_path(self, path_entities: List[str], path_relations: List[str], query: str, root_entity: str):
+        self.embedding_fn = embedding_fn
+        self.strict_bge = strict_bge
+        self.use_llm_scoring = use_llm_scoring
+        self.strict_llm_scoring = strict_llm_scoring
+        self.similarity = None
+        if embedding_fn is None:
+            try:
+                self.similarity = BgeM3Similarity(model_path=bge_model_path)
+            except Exception as exc:
+                if strict_bge:
+                    raise RuntimeError(f"Failed to load BGE-M3 from {bge_model_path}: {exc}") from exc
+
     def score_path(self, path: TraversalPath, query: str, root_entity: str) -> Dict[str, float]:
-        """
-        Compute comprehensive scoring for a path.
-        
-        Returns:
-            Dictionary with S_QR, S_LC, S_AS scores
-        """
-        # return ScoringMetrics(
-        #     query_relevance=self.relevance_scorer.score(path_entities, path_relations, query),
-        #     logical_coherence=self.coherence_scorer.score(path_entities, path_relations, query),
-        #     answer_sufficiency=self.sufficiency_scorer.score(
-        #         path_entities, path_relations, query, root_entity
-        #     )
-        # )
-        scores = {
-            "S_QR": self.relevance_scorer.score(path, query),
-            "S_LC": self.coherence_scorer.score(path, query),
-            "S_AS": self.sufficiency_scorer.score(
-                path, query, root_entity
-            )
-        }
-        path.scores = scores
-        return scores
-    
-    def compare_paths(self, paths: List[Tuple[List[str], List[str]]],
-                    query: str, root_entity: str) -> List:
-        """
-        Score multiple paths and return scores.
-        
-        Args:
-            paths: List of (entities, relations) tuples
-            query: User query
-            root_entity: Original root entity
-            
-        Returns:
-            List of ScoringMetrics for each path
-        """
-        return [
-            self.score_path(path, query, root_entity)
-            for path in paths
-        ]
-    
-    def select_best_paths(self, paths: List[TraversalPath],
-                        query: str, root_entity: str,
-                        top_k: int = 3,
-                        relevance_weight: float = 0.4,
-                        coherence_weight: float = 0.3,
-                        sufficiency_weight: float = 0.3) -> List[Tuple[List[str], List[str], float]]:
-        """
-        Select top-k best paths based on weighted scoring.
-        
-        Args:
-            paths: List of candidate paths
-            query: User query
-            root_entity: Original root entity
-            top_k: Number of paths to return
-            relevance_weight: Weight for query relevance
-            coherence_weight: Weight for logical coherence
-            sufficiency_weight: Weight for answer sufficiency
-            
-        Returns:
-            List of (entities, relations, combined_score) tuples
-        """
-        scored_paths = []
-        
-        for path in paths:
-            metrics = self.score_path(path, query, root_entity)
-            
-            combined_score = (
-                metrics["S_QR"] * relevance_weight +
-                metrics["S_LC"] * coherence_weight +
-                metrics["S_AS"] * sufficiency_weight
-            )
-            
-            scored_paths.append((entities, relations, combined_score))
-        
-        # Sort by score and return top-k
-        scored_paths.sort(key=lambda x: x[2], reverse=True)
-        return scored_paths[:top_k]
+        qr = self.query_relevance(query, path.to_text())
+        lc = self.logical_coherence(path, query)
+        ans = self.answer_sufficiency(path, query, root_entity)
+        path.scores = {"S_QR": qr, "S_LC": lc, "S_AS": ans, "S": 0.45 * qr + 0.2 * lc + 0.35 * ans}
+        return path.scores
+
+    def query_relevance(self, query: str, text: str) -> float:
+        if self.embedding_fn is not None:
+            return clamp(float(self.embedding_fn(query, text)))
+        if self.similarity is not None:
+            return self.similarity.score(query, text)
+        return lexical_overlap(query, text)
+
+    def query_relevance_many(self, query: str, texts: List[str]) -> List[float]:
+        if self.similarity is not None:
+            return self.similarity.score_many(query, texts)
+        return [self.query_relevance(query, text) for text in texts]
+
+    def logical_coherence(self, path: TraversalPath, query: str) -> float:
+        if not self.use_llm_scoring:
+            return heuristic_logical_coherence(path)
+        prompt = LC_SCORER_PROMPT.format(query=query, path_text=path.to_text())
+        return self._score_with_llm(prompt, fallback=lambda: heuristic_logical_coherence(path), score_name="logical coherence")
+
+    def answer_sufficiency(self, path: TraversalPath, query: str, root_entity: str) -> float:
+        if not self.use_llm_scoring:
+            return heuristic_answer_sufficiency(path, query, root_entity)
+        prompt = AS_SCORER_PROMPT.format(query=query, root_entity=root_entity, path_text=path.to_text())
+        return self._score_with_llm(
+            prompt,
+            fallback=lambda: heuristic_answer_sufficiency(path, query, root_entity),
+            score_name="answer sufficiency",
+        )
+
+    def _score_with_llm(self, prompt: str, fallback, score_name: str) -> float:
+        try:
+            response = call_deepseek(prompt)
+            raw = response.get("resp_str", response)
+            return parse_score(raw)
+        except Exception as exc:
+            if self.strict_llm_scoring:
+                raise RuntimeError(f"DeepSeek {score_name} scoring failed: {exc}") from exc
+            return fallback()
 
 
-# Example usage
-def demo_semantic_evaluation():
-    """Demonstration of semantic evaluation"""
-    from memory_construction import MemoryGraph, MemoryEdge, TemporalInterval, ExplorationIntent
-    
-    # Create sample graph
-    graph = MemoryGraph()
-    
-    # Create evaluator
-    evaluator = SemanticEvaluator(graph)
-    
-    # Sample paths
-    sample_paths_old = [
-        (["Alice", "Google", "Engineer"], ["works_at", "job_title"]),
-        (["Alice", "Python", "Likes"], ["knows", "likes"]),
-        (["Alice", "USA", "Lives"], ["lives_in", "country"]),
-    ]
-    sample_paths = [
-        ("works_at", "Google"), 
-        ("job_title", "Engineer"),
-        ("knows", "Python"),
-        ("lives_in", "USA"),
-    ]
-    sample_paths_obj = TraversalPath()
-    for sample_path in sample_paths:
-        sample_paths_obj.append(entity=sample_path[-1], intent="FACT", relation=sample_path[0])
-    
-    # Query
-    query = "What does Alice do for work?"
-    # Score paths
-    # best_paths = evaluator.select_best_paths(sample_paths, query, "Alice", top_k=2)
-    
-    print(f"Query: {query}")
-    for i, path in enumerate(sample_paths):
-        print(f"\nPath {i+1}: {' -> '.join(path[-1])}")
-        
-        # Get detailed metrics
-        # path = TraversalPath()
-        # for idx, entity in enumerate(entities):
-        #     path.append(entity=entity, relation=relations[idx])
-        path_obj = TraversalPath()
-        path_obj.append(entity=path[-1], intent="FACT", relation=path[0])
-        metrics = evaluator.score_path(path_obj, query, "Alice")
-        print(f"  Query Relevance: {metrics['S_QR']:.3f}")
-        print(f"  Logical Coherence: {metrics['S_LC']:.3f}")
-        print(f"  Answer Sufficiency: {metrics['S_AS']:.3f}")
+def heuristic_logical_coherence(path: TraversalPath) -> float:
+    if len(path.entities) <= 2:
+        return 1.0
+    score = 1.0
+    if len(set(path.relations)) == 1:
+        score -= 0.05
+    for previous, current in zip(path.edge_trace, path.edge_trace[1:]):
+        if previous.target != current.source:
+            score -= 0.25
+    return clamp(score)
 
 
-# if __name__ == "__main__":
-#     demo_semantic_evaluation()
+def heuristic_answer_sufficiency(path: TraversalPath, query: str, root_entity: str) -> float:
+    if not path.relations:
+        return 0.05
+    query_lower = query.lower()
+    relations = " ".join(path.relations)
+    text = path.to_text().lower()
+    if any(word in query_lower for word in ("why", "reason", "because")) and any(word in relations for word in ("cause", "reason", "caused_by")):
+        return 0.95
+    if any(word in query_lower for word in ("live", "living", "where")) and "living_city" in relations:
+        return 0.95
+    if any(word in query_lower for word in ("when", "before", "after")):
+        return min(0.9, 0.45 + 0.15 * len(path.relations))
+    if any(word in query_lower for word in ("changed", "switch", "move")) and any(word in relations for word in ("changed", "current_living_city")):
+        return 0.9
+    if meaningful_tokens(query) & meaningful_tokens(text):
+        return min(0.85, 0.35 + 0.2 * len(path.relations))
+    return 0.25
+
+
+def parse_score(raw: object) -> float:
+    if isinstance(raw, (int, float)):
+        return clamp(float(raw))
+    if isinstance(raw, dict):
+        for key in ("score", "s_lc", "s_as", "S_LC", "S_AS", "value"):
+            if key in raw:
+                return parse_score(raw[key])
+        raw = json_like_first_value(raw)
+    text = str(raw).strip()
+    match = re.search(r"(?<!\d)(?:0(?:\.\d+)?|1(?:\.0+)?)(?!\d)", text)
+    if not match:
+        raise ValueError(f"Could not parse score from LLM output: {text[:200]}")
+    return clamp(float(match.group(0)))
+
+
+def json_like_first_value(data: Dict) -> object:
+    for value in data.values():
+        return value
+    raise ValueError("Empty LLM score payload")
+
+
+def call_deepseek(prompt: str) -> Dict:
+    try:
+        from .api_tools import chat_completions_with_backoff
+    except ImportError:
+        from api_tools import chat_completions_with_backoff
+    return chat_completions_with_backoff(prompt)
+
+
+def lexical_overlap(left: str, right: str) -> float:
+    left_tokens = meaningful_tokens(left)
+    right_tokens = meaningful_tokens(right)
+    if not left_tokens or not right_tokens:
+        return 0.0
+    return len(left_tokens & right_tokens) / len(left_tokens | right_tokens)
+
+
+def meaningful_tokens(text: str) -> Set[str]:
+    stop = {"the", "a", "an", "is", "was", "to", "from", "of", "in", "at", "and", "or", "did", "does", "what", "why", "when", "where", "how"}
+    tokens = set()
+    for token in re.findall(r"[a-z0-9]+", text.lower().replace("_", " ")):
+        if token in stop or len(token) <= 1:
+            continue
+        if token in {"lives", "living"}:
+            token = "live"
+        if token in {"shoes"}:
+            token = "shoe"
+        tokens.add(token)
+    return tokens
+
+
+def dot(left: List[float], right: List[float]) -> float:
+    return float(sum(a * b for a, b in zip(left, right)))
+
+
+def normalize_similarity(score: float) -> float:
+    if math.isnan(score):
+        return 0.0
+    if score < 0.0:
+        return clamp((score + 1.0) / 2.0)
+    return clamp(score)
+
+
+def clamp(score: float) -> float:
+    return max(0.0, min(1.0, score))

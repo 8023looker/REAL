@@ -1,0 +1,232 @@
+{
+  "query": "Why did the user switch from red shoes to blue shoes?",
+  "paths": [
+    {
+      "entities": [
+        "user",
+        "blue_shoes"
+      ],
+      "intents": [
+        "FACT",
+        "FACT"
+      ],
+      "relations": [
+        "changed_to"
+      ],
+      "scores": {
+        "S_QR": 0.5,
+        "S_LC": 1.0,
+        "S_AS": 0.9,
+        "S": 0.74
+      },
+      "text": "user | changed_to -> blue_shoes"
+    },
+    {
+      "entities": [
+        "user",
+        "i_switched_from_red_shoes_to_blue_shoes",
+        "red_shoes_hurt_feet"
+      ],
+      "intents": [
+        "FACT",
+        "FACT",
+        "FACT"
+      ],
+      "relations": [
+        "experienced_event",
+        "caused_by"
+      ],
+      "scores": {
+        "S_QR": 0.3333333333333333,
+        "S_LC": 1.0,
+        "S_AS": 0.95,
+        "S": 0.6824999999999999
+      },
+      "text": "user | experienced_event -> i_switched_from_red_shoes_to_blue_shoes | caused_by -> red_shoes_hurt_feet"
+    },
+    {
+      "entities": [
+        "i_switched_from_red_shoes_to_blue_shoes",
+        "red_shoes_hurt_feet"
+      ],
+      "intents": [
+        "FACT",
+        "FACT"
+      ],
+      "relations": [
+        "caused_by"
+      ],
+      "scores": {
+        "S_QR": 0.3,
+        "S_LC": 1.0,
+        "S_AS": 0.95,
+        "S": 0.6675
+      },
+      "text": "i_switched_from_red_shoes_to_blue_shoes | caused_by -> red_shoes_hurt_feet"
+    },
+    {
+      "entities": [
+        "user",
+        "red_shoes"
+      ],
+      "intents": [
+        "FACT",
+        "FACT"
+      ],
+      "relations": [
+        "purchased_item"
+      ],
+      "scores": {
+        "S_QR": 0.42857142857142855,
+        "S_LC": 1.0,
+        "S_AS": 0.55,
+        "S": 0.5853571428571429
+      },
+      "text": "user | purchased_item -> red_shoes"
+    },
+    {
+      "entities": [
+        "blue_shoes"
+      ],
+      "intents": [
+        "FACT"
+      ],
+      "relations": [],
+      "scores": {
+        "S_QR": 0.4,
+        "S_LC": 1.0,
+        "S_AS": 0.05,
+        "S": 0.3975
+      },
+      "text": "blue_shoes"
+    },
+    {
+      "entities": [
+        "blue_shoes"
+      ],
+      "intents": [
+        "FACT"
+      ],
+      "relations": [],
+      "scores": {
+        "S_QR": 0.4,
+        "S_LC": 1.0,
+        "S_AS": 0.05,
+        "S": 0.3975
+      },
+      "text": "blue_shoes"
+    },
+    {
+      "entities": [
+        "red_shoes"
+      ],
+      "intents": [
+        "FACT"
+      ],
+      "relations": [],
+      "scores": {
+        "S_QR": 0.4,
+        "S_LC": 1.0,
+        "S_AS": 0.05,
+        "S": 0.3975
+      },
+      "text": "red_shoes"
+    },
+    {
+      "entities": [
+        "red_shoes"
+      ],
+      "intents": [
+        "FACT"
+      ],
+      "relations": [],
+      "scores": {
+        "S_QR": 0.4,
+        "S_LC": 1.0,
+        "S_AS": 0.05,
+        "S": 0.3975
+      },
+      "text": "red_shoes"
+    },
+    {
+      "entities": [
+        "red_shoes_hurt_feet"
+      ],
+      "intents": [
+        "FACT"
+      ],
+      "relations": [],
+      "scores": {
+        "S_QR": 0.2857142857142857,
+        "S_LC": 1.0,
+        "S_AS": 0.05,
+        "S": 0.3460714285714286
+      },
+      "text": "red_shoes_hurt_feet"
+    },
+    {
+      "entities": [
+        "red_shoes_hurt_feet"
+      ],
+      "intents": [
+        "FACT"
+      ],
+      "relations": [],
+      "scores": {
+        "S_QR": 0.2857142857142857,
+        "S_LC": 1.0,
+        "S_AS": 0.05,
+        "S": 0.3460714285714286
+      },
+      "text": "red_shoes_hurt_feet"
+    }
+  ],
+  "edges": [
+    {
+      "source": "user",
+      "relation": "changed_to",
+      "target": "blue_shoes",
+      "confidence": 0.9,
+      "intent": "EVOLUTION",
+      "inferred": false,
+      "evidence": "I switched from red shoes to blue shoes because the red shoes hurt my feet."
+    },
+    {
+      "source": "user",
+      "relation": "purchased_item",
+      "target": "red_shoes",
+      "confidence": 0.9,
+      "intent": "FACT",
+      "inferred": false,
+      "evidence": "I bought red shoes."
+    },
+    {
+      "source": "user",
+      "relation": "experienced_event",
+      "target": "i_switched_from_red_shoes_to_blue_shoes",
+      "confidence": 0.9,
+      "intent": "CAUSAL",
+      "inferred": false,
+      "evidence": "I switched from red shoes to blue shoes because the red shoes hurt my feet."
+    },
+    {
+      "source": "i_switched_from_red_shoes_to_blue_shoes",
+      "relation": "caused_by",
+      "target": "red_shoes_hurt_feet",
+      "confidence": 0.9,
+      "intent": "CAUSAL",
+      "inferred": false,
+      "evidence": "I switched from red shoes to blue shoes because the red shoes hurt my feet."
+    }
+  ],
+  "entities": [
+    "blue_shoes",
+    "i_switched_from_red_shoes_to_blue_shoes",
+    "red_shoes",
+    "red_shoes_hurt_feet",
+    "user"
+  ],
+  "num_paths": 10,
+  "num_edges": 4,
+  "compact_subgraph": "user | changed_to -> blue_shoes\nuser | experienced_event -> i_switched_from_red_shoes_to_blue_shoes | caused_by -> red_shoes_hurt_feet\ni_switched_from_red_shoes_to_blue_shoes | caused_by -> red_shoes_hurt_feet\nuser | purchased_item -> red_shoes"
+}
